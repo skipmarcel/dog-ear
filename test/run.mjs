@@ -6,7 +6,7 @@
  *
  *   npm test                         everything
  *   npm test -- phone                one part: laptop, phone, "small phone", server,
- *                                    or "book 1", "book 2", "book 3" (a third of the book each)
+ *                                    or "book 1" to "book 5" (a fifth of the book each)
  *                                    (parts can run at the same time)
  *   (set CHROME=/path/to/chrome if it isn't found)
  */
@@ -117,7 +117,7 @@ const screens = [
   { name: "phone", viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
   { name: "small phone", viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
 ];
-const BOOK_PARTS = 3;
+const BOOK_PARTS = 5;
 
 for (const { name, ...options } of screens.filter((screen) => wanted(screen.name))) {
   const phone = name !== "laptop";
@@ -212,6 +212,31 @@ for (const { name, ...options } of screens.filter((screen) => wanted(screen.name
     }
   });
 
+  await check(`${name}: the cover and spine come before the book, and can't be asked about`, async () => {
+    const chapters = page.getByLabel("Chapter");
+    const next = page.getByRole("button", { name: "Next page" });
+    const back = page.getByRole("button", { name: "Previous page" });
+    const photo = page.locator(".plate");
+    await chapters.selectOption("Cover");
+    assert.ok(await photo.evaluate((img) => img.decode().then(() => img.naturalWidth > 0)), "the cover should load");
+    if (shots) await page.screenshot({ path: `${shots}/${name}-cover.png` });
+    assert.ok(await back.isDisabled(), "nothing comes before the cover");
+    assert.ok(await page.locator(".suggestions button").first().isDisabled());
+    await next.click();
+    assert.equal(await label(page), "Spine");
+    assert.ok(await photo.evaluate((img) => img.decode().then(() => img.naturalWidth > 0)), "the spine should load");
+    if (shots) await page.screenshot({ path: `${shots}/${name}-spine.png` });
+    await next.click();
+    await settle(page);
+    assert.equal(await chapters.inputValue(), "0");
+    assert.match(await label(page), /^Page 1 /);
+    await back.click();
+    assert.equal(await label(page), "Spine");
+    await chapters.selectOption(String(FIRST));
+    await settle(page);
+    assert.equal(squash(pageIn(await askOnThisPage(page, phone))), squash(await visibleText(page)));
+  });
+
   if (name === "laptop") {
     await check("laptop: arrow keys turn pages, except while typing a question", async () => {
       await page.getByLabel("Chapter").selectOption(String(FIRST + 1));
@@ -259,8 +284,8 @@ for (let part = 1; part <= BOOK_PARTS; part++) {
   page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
   await page.goto(url, { timeout: 30_000 });
   await settle(page);
-  await check(`book ${part}: every page of every third chapter matches the screen`, async () => {
-    const chapters = await page.locator("select option").count();
+  await check(`book ${part}: every page of every fifth chapter matches the screen`, async () => {
+    const chapters = await page.locator("select option").evaluateAll((all) => all.filter((o) => /^\d+$/.test(o.value)).length);
     let checked = 0;
     for (let c = part - 1; c < chapters; c += BOOK_PARTS) {
       await page.getByLabel("Chapter").selectOption(String(c));

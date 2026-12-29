@@ -58,7 +58,7 @@ function Reader({ book }: { book: Book }) {
   const chapter = book.chapters[place.chapter]!;
   const pages = measured?.chapter === place.chapter ? measured.pages : null;
   const index = pages ? pageHolding(pages, place.position) : 0;
-  const page = pages?.[index] ?? null;
+  const page = plate === null ? (pages?.[index] ?? null) : null;
 
   const onMeasure = useCallback(
     (next: Page[]) => setMeasured({ chapter: place.chapter, pages: next }),
@@ -73,19 +73,27 @@ function Reader({ book }: { book: Book }) {
 
   const turn = useCallback(
     (step: 1 | -1) => {
+      if (plate !== null) {
+        if (PLATES[plate + step]) setPlate(plate + step);
+        else if (step === 1) goTo({ chapter: 0, position: 0 });
+        return;
+      }
       if (!pages) return;
       const target = pages[index + step];
       if (target) goTo({ chapter: place.chapter, position: target.start });
       else {
         const neighbour = book.chapters[place.chapter + step];
-        if (!neighbour) return;
+        if (!neighbour) {
+          if (step === -1) setPlate(PLATES.length - 1);
+          return;
+        }
         goTo({
           chapter: place.chapter + step,
           position: step === 1 ? 0 : neighbour.text.length - 1,
         });
       }
     },
-    [pages, index, place.chapter, book, goTo],
+    [plate, pages, index, place.chapter, book, goTo],
   );
 
   useEffect(() => {
@@ -141,8 +149,9 @@ function Reader({ book }: { book: Book }) {
     );
   }, [book, place, page]);
 
-  const atStart = place.chapter === 0 && index === 0;
+  const atStart = plate === 0;
   const atEnd =
+    plate === null &&
     !!pages &&
     place.chapter === book.chapters.length - 1 &&
     index === pages.length - 1;
@@ -209,10 +218,12 @@ function Reader({ book }: { book: Book }) {
               <Arrow back />
             </button>
             <p aria-live="polite">
-              {pages
-                ? `Page ${index + 1} of ${pages.length} in this chapter`
-                : "Setting the page…"}
-              <span> · {progress}% of the book</span>
+              {plate !== null
+                ? PLATES[plate]!.name
+                : pages
+                  ? `Page ${index + 1} of ${pages.length} in this chapter`
+                  : "Setting the page…"}
+              {plate === null && <span> · {progress}% of the book</span>}
             </p>
             <button
               onClick={() => turn(1)}
