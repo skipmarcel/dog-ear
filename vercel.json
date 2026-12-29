@@ -1,0 +1,6 @@
+{
+  "framework": "vite",
+  "functions": {
+    "api/ask.ts": { "includeFiles": "public/book.epub", "maxDuration": 60 }
+  }
+}
