@@ -3,7 +3,7 @@ import { openEpub, type Book } from "../shared/epub";
 import { Margin } from "./Margin";
 import { PageView } from "./PageView";
 import { pageHolding, type Page } from "./pages";
-import { savedPlace, savePlace, type Place } from "./place";
+import { isFirstVisit, savedPlace, savePlace, type Place } from "./place";
 /** Photos shown before the book. They aren't chapters, so the chapter numbers stay the same. */
 const PLATES = [
   {
@@ -52,7 +52,9 @@ function Reader({ book }: { book: Book }) {
     chapter: number;
     pages: Page[];
   } | null>(null);
-  const [plate, setPlate] = useState<number | null>(null); // which photo is showing, if any
+  const [plate, setPlate] = useState<number | null>(() =>
+    isFirstVisit() ? 0 : null,
+  ); // which photo is showing, if any
   const [asking, setAsking] = useState(false); // phones only: is the question sheet open?
 
   const chapter = book.chapters[place.chapter]!;
@@ -148,7 +150,7 @@ function Reader({ book }: { book: Book }) {
         lengths.reduce((a, b) => a + b, 0),
     );
   }, [book, place, page]);
-
+  const ready = plate !== null || !!pages; // a photo needs no measuring
   const atStart = plate === 0;
   const atEnd =
     plate === null &&
@@ -212,7 +214,7 @@ function Reader({ book }: { book: Book }) {
           <nav className="turner" aria-label="Pages">
             <button
               onClick={() => turn(-1)}
-              disabled={!pages || atStart}
+              disabled={!ready || atStart}
               aria-label="Previous page"
             >
               <Arrow back />
@@ -227,7 +229,7 @@ function Reader({ book }: { book: Book }) {
             </p>
             <button
               onClick={() => turn(1)}
-              disabled={!pages || atEnd}
+              disabled={!ready || atEnd}
               aria-label="Next page"
             >
               <Arrow />

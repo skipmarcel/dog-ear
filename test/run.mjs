@@ -71,6 +71,17 @@ const settle = async (page) => {
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 };
 
+/** A new reader starts on the cover. This checks that, then turns to the title page. */
+const openBook = async (page) => {
+  await page.goto(url, { timeout: 30_000 });
+  await page.locator(".plate").waitFor();
+  assert.equal(await label(page), "Cover", "a first visit should open on the cover");
+  const next = page.getByRole("button", { name: "Next page" });
+  await next.click();
+  await next.click();
+  await settle(page);
+};
+
 /**
  * What a person can see, worked out separately from the app: go through every
  * character on the sheet and keep those drawn inside the page's window.
@@ -127,8 +138,7 @@ for (const { name, ...options } of screens.filter((screen) => wanted(screen.name
   const problems = [];
   page.on("pageerror", (error) => problems.push(error.message));
   page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
-  await page.goto(url, { timeout: 30_000 });
-  await settle(page);
+  await openBook(page);
   if (shots) await page.screenshot({ path: `${shots}/${name}-page.png` });
 
   await check(`${name}: what is sent to the AI is the text on screen, page by page through chapter 1`, async () => {
@@ -282,8 +292,7 @@ for (let part = 1; part <= BOOK_PARTS; part++) {
   const problems = [];
   page.on("pageerror", (error) => problems.push(error.message));
   page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
-  await page.goto(url, { timeout: 30_000 });
-  await settle(page);
+  await openBook(page);
   await check(`book ${part}: every page of every fifth chapter matches the screen`, async () => {
     const chapters = await page.locator("select option").evaluateAll((all) => all.filter((o) => /^\d+$/.test(o.value)).length);
     let checked = 0;
@@ -383,8 +392,7 @@ await check("server: without a key, answers are labelled as a stand-in and no re
   const before = sent.length;
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
-  await page.goto(url, { timeout: 30_000 });
-  await settle(page);
+  await openBook(page);
   await page.getByRole("button", { name: "Who is on this page?" }).click();
   await page.getByText("Stand-in answer: no AI connected").waitFor();
   if (shots) await page.screenshot({ path: `${shots}/laptop-answer.png` });
