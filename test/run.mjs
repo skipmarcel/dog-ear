@@ -5,7 +5,8 @@
  * tests can read exactly what would have been sent. No key and no cost.
  *
  *   npm test                         everything
- *   npm test -- phone                one part: laptop, phone, "small phone" or server
+ *   npm test -- phone                one part: laptop, phone, "small phone", server,
+ *                                    or "book 1", "book 2", "book 3" (a third of the book each)
  *                                    (parts can run at the same time)
  *   (set CHROME=/path/to/chrome if it isn't found)
  */
@@ -17,6 +18,9 @@ import { createServer as createVite } from "vite";
 
 const only = process.argv.slice(2).join(" ");
 const wanted = (part) => !only || only === part;
+
+// The menu entry for "Chapter I". The entries before it are short front matter.
+const FIRST = 10;
 
 const sent = [];
 const claude = createServer(async (req, res) => {
@@ -35,11 +39,11 @@ await new Promise((done) => claude.listen(0, "127.0.0.1", done));
 Object.assign(process.env, {
   ANTHROPIC_API_KEY: "test-key-not-real",
   ANTHROPIC_BASE_URL: `http://127.0.0.1:${claude.address().port}`,
-  DOGEAR_READER_PER_MINUTE: "1000", DOGEAR_READER_PER_DAY: "1000", DOGEAR_EVERYONE_PER_DAY: "1000",
+  DOGEAR_READER_PER_MINUTE: "100000", DOGEAR_READER_PER_DAY: "100000", DOGEAR_EVERYONE_PER_DAY: "100000",
   UPSTASH_REDIS_REST_URL: "", KV_REST_API_URL: "",
 });
 
-const vite = await createVite({ server: { port: 0, host: "127.0.0.1" }, logLevel: "error" });
+const vite = await createVite({ cacheDir: `node_modules/.vite-test-${only.replaceAll(" ", "-") || "all"}`, server: { port: 0, host: "127.0.0.1" }, logLevel: "error" });
 await vite.listen();
 const url = vite.resolvedUrls.local[0];
 const shots = process.env.SHOTS;
@@ -113,6 +117,7 @@ const screens = [
   { name: "phone", viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
   { name: "small phone", viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
 ];
+const BOOK_PARTS = 3;
 
 for (const { name, ...options } of screens.filter((screen) => wanted(screen.name))) {
   const phone = name !== "laptop";
@@ -122,11 +127,13 @@ for (const { name, ...options } of screens.filter((screen) => wanted(screen.name
   const problems = [];
   page.on("pageerror", (error) => problems.push(error.message));
   page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
-  await page.goto(url);
+  await page.goto(url, { timeout: 30_000 });
   await settle(page);
   if (shots) await page.screenshot({ path: `${shots}/${name}-page.png` });
 
   await check(`${name}: what is sent to the AI is the text on screen, page by page through chapter 1`, async () => {
+    await page.getByLabel("Chapter").selectOption(String(FIRST));
+    await settle(page);
     const total = Number((await label(page)).match(/of (\d+)/)[1]);
     let whole = "";
     for (let i = 1; i <= total; i++) {
@@ -139,13 +146,13 @@ for (const { name, ...options } of screens.filter((screen) => wanted(screen.name
       await page.getByRole("button", { name: "Next page" }).click();
       await settle(page);
     }
-    const chapter = await page.evaluate(async () => {
+    const chapter = await page.evaluate(async (first) => {
       const { openEpub } = await import("/shared/epub.ts");
-      return openEpub(new Uint8Array(await (await fetch("/book.epub")).arrayBuffer())).chapters[0].text;
-    });
+      return openEpub(new Uint8Array(await (await fetch("/book.epub")).arrayBuffer())).chapters[first].text;
+    }, FIRST);
     assert.equal(whole, squash(chapter), "the pages together should be the whole chapter, with no gaps or repeats");
     assert.match(await label(page), /^Page 1 of/, "the last page should lead to the next chapter");
-    assert.equal(await page.getByLabel("Chapter").inputValue(), "1");
+    assert.equal(await page.getByLabel("Chapter").inputValue(), String(FIRST + 1));
   });
 
   await check(`${name}: turning back from a chapter's first page lands on the last page before it`, async () => {
@@ -153,7 +160,7 @@ for (const { name, ...options } of screens.filter((screen) => wanted(screen.name
     await settle(page);
     const [, at, total] = (await label(page)).match(/^Page (\d+) of (\d+)/);
     assert.equal(at, total);
-    assert.equal(await page.getByLabel("Chapter").inputValue(), "0");
+    assert.equal(await page.getByLabel("Chapter").inputValue(), String(FIRST));
   });
 
   await check(`${name}: the place is kept after a reload`, async () => {
@@ -182,7 +189,7 @@ for (const { name, ...options } of screens.filter((screen) => wanted(screen.name
   });
 
   await check(`${name}: an answer stays with its own page`, async () => {
-    await page.getByLabel("Chapter").selectOption("2");
+    await page.getByLabel("Chapter").selectOption(String(FIRST + 1));
     await settle(page);
     await page.getByRole("button", { name: "Next page" }).click();
     await settle(page);
@@ -207,7 +214,7 @@ for (const { name, ...options } of screens.filter((screen) => wanted(screen.name
 
   if (name === "laptop") {
     await check("laptop: arrow keys turn pages, except while typing a question", async () => {
-      await page.getByLabel("Chapter").selectOption("1");
+      await page.getByLabel("Chapter").selectOption(String(FIRST + 1));
       await settle(page);
       await page.keyboard.press("ArrowRight");
       await settle(page);
@@ -217,30 +224,11 @@ for (const { name, ...options } of screens.filter((screen) => wanted(screen.name
       await settle(page);
       assert.match(await label(page), /^Page 2 /);
     });
-    await check("laptop: every page of the whole book matches the screen", async () => {
-      const chapters = await page.locator("select option").count();
-      let checked = 0;
-      for (let c = 0; c < chapters; c++) {
-        await page.getByLabel("Chapter").selectOption(String(c));
-        await settle(page);
-        const total = Number((await label(page)).match(/of (\d+)/)[1]);
-        for (let i = 1; i <= total; i++) {
-          assert.equal(squash(pageIn(await askOnThisPage(page, false))), squash(await visibleText(page)), `chapter ${c + 1}, page ${i}`);
-          checked++;
-          if (i < total) {
-            await page.getByRole("button", { name: "Next page" }).click();
-            await settle(page);
-          }
-        }
-      }
-      console.log(`      (${chapters} chapters, ${checked} pages)`);
-      assert.ok(await page.getByRole("button", { name: "Next page" }).isDisabled(), "the last page has no next page");
-    });
   }
 
   if (name === "phone") {
     await check("phone: a swipe turns the page", async () => {
-      await page.getByLabel("Chapter").selectOption("1");
+      await page.getByLabel("Chapter").selectOption(String(FIRST + 1));
       await settle(page);
       const swipe = (from, to) => page.evaluate(([a, b]) => {
         const sheet = document.querySelector(".sheet");
@@ -261,6 +249,45 @@ for (const { name, ...options } of screens.filter((screen) => wanted(screen.name
   await context.close();
 }
 
+for (let part = 1; part <= BOOK_PARTS; part++) {
+  if (!wanted(`book ${part}`)) continue;
+  const context = await browser.newContext({ viewport: screens[0].viewport, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const problems = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
+  await page.goto(url, { timeout: 30_000 });
+  await settle(page);
+  await check(`book ${part}: every page of every third chapter matches the screen`, async () => {
+    const chapters = await page.locator("select option").count();
+    let checked = 0;
+    for (let c = part - 1; c < chapters; c += BOOK_PARTS) {
+      await page.getByLabel("Chapter").selectOption(String(c));
+      await settle(page);
+      const total = Number((await label(page)).match(/of (\d+)/)[1]);
+      for (let i = 1; i <= total; i++) {
+        assert.equal(squash(pageIn(await askOnThisPage(page, false))), squash(await visibleText(page)), `chapter ${c + 1}, page ${i}`);
+        checked++;
+        if (i < total) {
+          await page.getByRole("button", { name: "Next page" }).click();
+          await settle(page);
+        }
+      }
+    }
+    console.log(`      (${checked} pages, from ${chapters} chapters)`);
+    await page.getByLabel("Chapter").selectOption(String(chapters - 1));
+    await settle(page);
+    while (!/^Page (\d+) of \1 /.test(await label(page))) {
+      await page.getByRole("button", { name: "Next page" }).click();
+      await settle(page);
+    }
+    assert.ok(await page.getByRole("button", { name: "Next page" }).isDisabled(), "the last page has no next page");
+  });
+  await check(`book ${part}: no errors in the browser console`, () => assert.deepEqual(problems, []));
+  await context.close();
+}
+
 if (wanted("server")) await serverChecks();
 
 await browser.close();
@@ -273,8 +300,17 @@ async function serverChecks() {
 const post = (body) =>
   fetch(`${url}api/ask`, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
 
+await check("server: the menu lists the book's own chapters, each opening with its own heading", async () => {
+  const { openEpub } = await vite.ssrLoadModule("/shared/epub.ts");
+  const { chapters } = openEpub(new Uint8Array(await (await fetch(`${url}book.epub`)).arrayBuffer()));
+  assert.equal(chapters.filter((c) => /^CHAPTER [IVXL]+ /.test(c.title)).length, 36);
+  for (const c of chapters) {
+    assert.ok(squash(c.text).startsWith(squash(c.title)), `"${c.title}" should open with its own heading`);
+  }
+});
+
 await check("server: refuses made-up pages, oversized pages and bad questions", async () => {
-  const good = { chapter: 0, start: 0, end: 500, question: "Who is this?" };
+  const good = { chapter: FIRST, start: 0, end: 500, question: "Who is this?" };
   const before = sent.length;
   for (const bad of [
     { ...good, end: 9000 }, { ...good, start: -1 }, { ...good, start: 500 }, { ...good, chapter: 99 },
@@ -286,18 +322,18 @@ await check("server: refuses made-up pages, oversized pages and bad questions", 
 });
 
 await check("server: ignores page text supplied by the browser", async () => {
-  await post({ chapter: 0, start: 0, end: 500, question: "Who?", pageText: "SMUGGLED", text: "SMUGGLED" });
+  await post({ chapter: FIRST, start: 0, end: 500, question: "Who?", pageText: "SMUGGLED", text: "SMUGGLED" });
   assert.ok(!JSON.stringify(sent.at(-1)).includes("SMUGGLED"));
 });
 
 await check("server: stops at the limit and explains why", async () => {
   process.env.DOGEAR_EVERYONE_PER_DAY = "1";
   const before = sent.length;
-  const response = await post({ chapter: 0, start: 0, end: 500, question: "Who?" });
+  const response = await post({ chapter: FIRST, start: 0, end: 500, question: "Who?" });
   assert.equal(response.status, 429);
   assert.match((await response.json()).error, /today/);
   assert.equal(sent.length, before);
-  process.env.DOGEAR_EVERYONE_PER_DAY = "1000";
+  process.env.DOGEAR_EVERYONE_PER_DAY = "100000";
 });
 
 await check("server: shared limits are read from Redis when it is set up", async () => {
@@ -306,12 +342,12 @@ await check("server: shared limits are read from Redis when it is set up", async
     let body = "";
     for await (const chunk of req) body += chunk;
     commands = JSON.parse(body);
-    res.end(JSON.stringify(commands.map(() => ({ result: 5000 }))));
+    res.end(JSON.stringify(commands.map(() => ({ result: 500000 }))));
   });
   await new Promise((done) => redis.listen(0, "127.0.0.1", done));
   process.env.UPSTASH_REDIS_REST_URL = `http://127.0.0.1:${redis.address().port}`;
   process.env.UPSTASH_REDIS_REST_TOKEN = "t";
-  assert.equal((await post({ chapter: 0, start: 0, end: 500, question: "Who?" })).status, 429);
+  assert.equal((await post({ chapter: FIRST, start: 0, end: 500, question: "Who?" })).status, 429);
   assert.equal(commands[0][0], "INCR");
   process.env.UPSTASH_REDIS_REST_URL = "";
   redis.close();
@@ -322,7 +358,7 @@ await check("server: without a key, answers are labelled as a stand-in and no re
   const before = sent.length;
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
-  await page.goto(url);
+  await page.goto(url, { timeout: 30_000 });
   await settle(page);
   await page.getByRole("button", { name: "Who is on this page?" }).click();
   await page.getByText("Stand-in answer: no AI connected").waitFor();

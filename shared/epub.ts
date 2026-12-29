@@ -68,24 +68,48 @@ export function openEpub(bytes: Uint8Array): Book {
   const sections = elements(opf, "itemref")
     .filter((ref) => ref.getAttribute("linear") !== "no")
     .map((ref) => manifest.get(ref.getAttribute("idref")))
-    .filter((item) => item && !/\bnav\b/.test(item.getAttribute("properties") ?? ""))
+    .filter(
+      (item) => item && !/\bnav\b/.test(item.getAttribute("properties") ?? ""),
+    )
     .flatMap((item) => {
-      const doc = parse(read(resolve(folder, item!.getAttribute("href") ?? "")), "application/xhtml+xml");
-      const body = elements(doc, "body")[0];
-      return body ? [body] : [];
+      const path = resolve(folder, item!.getAttribute("href") ?? "");
+      const body = elements(
+        parse(read(path), "application/xhtml+xml"),
+        "body",
+      )[0];
+      return body ? [{ path, body }] : [];
     });
 
-  // Skip title pages, contents lists and licence notes when the publisher has marked the
-  // story itself. Standard Ebooks and others mark "bodymatter"; Project Gutenberg uses
-  // <div class="chapter">.
+  // The book's own table of contents: "file#id" (or just "file") -> chapter title.
+  const contents = new Map<string, string>();
+  const navItem = [...manifest.values()].find((item) =>
+    /\bnav\b/.test(item.getAttribute("properties") ?? ""),
+  );
+  if (navItem) {
+    const navPath = resolve(folder, navItem.getAttribute("href") ?? "");
+    const navFolder = navPath.split("/").slice(0, -1).join("/");
+    const toc = elements(
+      parse(read(navPath), "application/xhtml+xml"),
+      "nav",
+    ).find((nav) => typeOf(nav) === "toc");
+    for (const link of toc ? elements(toc, "a") : []) {
+      const href = link.getAttribute("href") ?? "";
+      const id = href.split("#")[1];
+      const title = (link.textContent ?? "").replace(/\s+/g, " ").trim();
+      contents.set(resolve(navFolder, href) + (id ? `#${id}` : ""), title);
+    }
+  }
+
+  // Skip title pages and notes when the publisher has marked the story itself.
   const story = sections.filter(
-    (body) =>
+    ({ body }) =>
       /\bbodymatter\b/.test(typeOf(body)) ||
       elements(body, "div").some((div) => hasClass(div, "chapter")),
   );
-  const chapters = (story.length ? story : sections)
-    .map(readChapter)
-    .filter((chapter) => chapter.text.trim().length > 0);
+  const chapters = readChapters(
+    story.length ? story : sections,
+    contents,
+  ).filter((chapter) => chapter.text.trim().length > 0);
   if (!chapters.length) throw new Error("This EPUB has no readable text");
 
   return {
@@ -110,8 +134,32 @@ const CONTAINER_TAGS = new Set([
 ]);
 const SKIPPED_TAGS = new Set(["script", "style", "head", "img", "svg", "math", "audio", "video"]);
 
-function readChapter(body: Element): Chapter {
-  const drafts: { kind: BlockKind; runs: Run[] }[] = [];
+type Draft = { kind: BlockKind; runs: Run[] };
+
+function readChapters(
+  sections: { path: string; body: Element }[],
+  contents: Map<string, string>,
+): Chapter[] {
+  const found: { title: string; drafts: Draft[] }[] = [];
+  for (const { path, body } of sections) {
+    const title = contents.get(path);
+    // With no contents list, or none yet, each file is a chapter.
+    if (title || !contents.size || !found.length)
+      found.push({ title: title ?? "", drafts: [] });
+    readSection(body, (id) => {
+      const next = contents.get(`${path}#${id}`);
+      if (next) found.push({ title: next, drafts: [] });
+      return found[found.length - 1]!.drafts;
+    });
+  }
+  return found.map(({ title, drafts }) => buildChapter(title, drafts));
+}
+
+function readSection(
+  body: Element,
+  chapterAt: (id: string | null) => Draft[],
+): void {
+  let drafts = chapterAt(null);
   let open: Run[] | null = null; // text sitting directly in a container, outside any <p>
 
   const flush = (kind: BlockKind) => {
@@ -128,7 +176,9 @@ function readChapter(body: Element): Chapter {
     for (let child = node.firstChild; child; child = child.nextSibling) {
       if (child.nodeType === TEXT || child.nodeType === CDATA) {
         if (open || child.nodeValue?.trim()) {
-          (open ??= []).push({ text: (child.nodeValue ?? "").replace(/[ \t\r\n]+/g, " ") });
+          (open ??= []).push({
+            text: (child.nodeValue ?? "").replace(/[ \t\r\n]+/g, " "),
+          });
         }
         continue;
       }
@@ -136,6 +186,12 @@ function readChapter(body: Element): Chapter {
       const el = child as Element;
       const tag = (el.localName ?? "").toLowerCase();
       if (SKIPPED_TAGS.has(tag) || hasClass(el, "pg-boilerplate")) continue;
+      const id = el.getAttribute("id");
+      if (id) {
+        const next = chapterAt(id);
+        if (next !== drafts) flush(kind); //finish the old chapter's text first
+        drafts = next;
+      }
       if (tag === "hr") {
         flush(kind);
         drafts.push({ kind: "break", runs: [{ text: "* * *" }] });
@@ -143,8 +199,18 @@ function readChapter(body: Element): Chapter {
         flush(kind);
         const runs: Run[] = [];
         inline(el, {}, runs);
-        const firstHeading = /^h[1-6]$/.test(tag) && !drafts.some((d) => d.kind === "heading");
-        addBlock(firstHeading ? "heading" : /^h[1-6]$/.test(tag) ? "subheading" : hasClass(el, "right") ? "right" : kind, runs);
+        const firstHeading =
+          /^h[1-6]$/.test(tag) && !drafts.some((d) => d.kind === "heading");
+        addBlock(
+          firstHeading
+            ? "heading"
+            : /^h[1-6]$/.test(tag)
+              ? "subheading"
+              : hasClass(el, "right")
+                ? "right"
+                : kind,
+          runs,
+        );
       } else if (CONTAINER_TAGS.has(tag)) {
         flush(kind);
         walk(el, quoted || tag === "blockquote");
@@ -156,7 +222,9 @@ function readChapter(body: Element): Chapter {
     flush(kind);
   };
   walk(body, false);
+}
 
+function buildChapter(listed: string, drafts: Draft[]): Chapter {
   const blocks: Block[] = [];
   let text = "";
   for (const draft of drafts) {
@@ -166,7 +234,7 @@ function readChapter(body: Element): Chapter {
     text += own;
   }
   const heading = blocks.find((block) => block.kind === "heading") ?? blocks[0];
-  const title = heading ? text.slice(heading.start, heading.start + heading.length) : "";
+  const title = listed || (heading ? text.slice(heading.start, heading.start + heading.length) : "");
   return { title: title.replace(/\s+/g, " ").slice(0, 80), blocks, text };
 }
 

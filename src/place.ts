@@ -1,7 +1,7 @@
 /** Where the reader is: a chapter, and the first character of their page. Kept on their device. */
 export type Place = { chapter: number; position: number };
 
-const KEY = "dog-ear:place";
+const KEY = "dog-ear:place:2";
 
 export function savedPlace(chapters: { text: string }[]): Place {
   try {
